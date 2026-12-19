@@ -1,0 +1,90 @@
+name: Refresh Editorial profile
+
+on:
+  schedule:
+    - cron: '17 2 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/refresh-editorial.yml']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: editorial-profile-refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    if: github.repository == 'pnthuc/pnthuc' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Check out the profile repo
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - name: Check out the pinned Editorial renderer
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: monokernn/readme-atelier
+          ref: 37869cbb55133bd8594c068a45d77e10556b2dfb
+          path: .atelier-generator
+          persist-credentials: false
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install locked renderer dependencies
+        working-directory: .atelier-generator
+        run: npm ci --ignore-scripts --omit=dev --no-audit --no-fund
+      - name: Render the light header and contribution calendar
+        run: |
+          node --input-type=module <<'JS'
+          import { readFile, writeFile } from 'node:fs/promises';
+          import { fetchProfile } from './.atelier-generator/dist/github.js';
+          import { normalizeConfig } from './.atelier-generator/dist/config.js';
+          import { renderNamedCard } from './.atelier-generator/dist/build.js';
+
+          const files = [
+            ['header', 'atelier-header.778e7fab.svg'],
+            ['activity', 'atelier-activity.9bcad581.svg'],
+          ];
+          const readme = await readFile('README.md', 'utf8');
+          for (const [, file] of files) {
+            if (!readme.includes('./' + file)) {
+              throw new Error('README no longer references ' + file);
+            }
+          }
+
+          const cfg = normalizeConfig({
+            username: 'pnthuc',
+            name: 'Phan Ngọc Thức',
+            theme: 'minimal',
+            tagline: 'Backend systems and AI tools for learning.',
+            about: ['VNUHCM University of Science'],
+          });
+          const profile = await fetchProfile(cfg.username);
+          if (profile.login !== cfg.username || !Number.isInteger(profile.publicRepos)
+              || profile.calendar.filter(day => day.date).length < 300) {
+            throw new Error('Public GitHub profile data is incomplete; keeping existing SVGs.');
+          }
+          const rendered = await Promise.all(files.map(async ([card, file]) => {
+            const svg = await renderNamedCard(profile, cfg, card, 'light');
+            if (!svg || !svg.includes('<svg') || !svg.includes('</svg>')) {
+              throw new Error('Could not render ' + card);
+            }
+            return [file, svg];
+          }));
+          for (const [file, svg] of rendered) await writeFile(file, svg);
+          console.log('Public repositories:', profile.publicRepos);
+          console.log('Calendar days:', profile.calendar.filter(day => day.date).length);
+          JS
+      - name: Commit and push changed SVGs
+        run: |
+          git add -- atelier-header.778e7fab.svg atelier-activity.9bcad581.svg
+          if git diff --cached --quiet; then
+            echo "Profile cards already up to date."
+            exit 0
+          fi
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Refresh Editorial profile cards'
+          git push origin HEAD:main
