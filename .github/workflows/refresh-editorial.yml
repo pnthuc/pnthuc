@@ -38,6 +38,8 @@ jobs:
         working-directory: .atelier-generator
         run: npm ci --ignore-scripts --omit=dev --no-audit --no-fund
       - name: Render the light header and contribution calendar
+        env:
+          EDITORIAL_API_TOKEN: ${{ github.token }}
         run: |
           node --input-type=module <<'JS'
           import { readFile, writeFile } from 'node:fs/promises';
@@ -63,7 +65,25 @@ jobs:
             tagline: 'Backend systems and AI tools for learning.',
             about: ['VNUHCM University of Science'],
           });
-          const profile = await fetchProfile(cfg.username);
+          // Authenticate only the public REST lookups; keep the public calendar path.
+          const nativeFetch = globalThis.fetch;
+          const token = process.env.EDITORIAL_API_TOKEN;
+          if (!token) throw new Error('Missing GitHub Actions token');
+          const publicPaths = new Set(['/users/pnthuc', '/users/pnthuc/repos']);
+          globalThis.fetch = (input, init) => {
+            const url = new URL(input);
+            if (url.origin !== 'https://api.github.com' || !publicPaths.has(url.pathname)
+                || (init?.method ?? 'GET') !== 'GET') return nativeFetch(input, init);
+            const headers = new Headers(init?.headers);
+            headers.set('authorization', 'Bearer ' + token);
+            return nativeFetch(input, { ...init, headers, redirect: 'error' });
+          };
+          let profile;
+          try {
+            profile = await fetchProfile(cfg.username);
+          } finally {
+            globalThis.fetch = nativeFetch;
+          }
           if (profile.login !== cfg.username || !Number.isInteger(profile.publicRepos)
               || profile.calendar.filter(day => day.date).length < 300) {
             throw new Error('Public GitHub profile data is incomplete; keeping existing SVGs.');
